@@ -2,8 +2,17 @@
 
 [Overview](../README.md) · [Release boundaries](../RELEASE.md) · [Operations](../OPERATIONS.md)
 
-Consider a controller deciding whether to reassign work from node A to node B.
-This example explains the contracts; RC1 does not ship a failover controller.
+Trincaro-State separates the coordination rules of a distributed application
+from the infrastructure that enforces them. A semantic contract describes
+what evidence a decision depends on, which authority must be current and
+how to determine the outcome of a change if the caller loses its reply.
+
+## Worked example: handing off a resource
+
+Worker A manages a resource. A controller stops receiving A's heartbeats and
+considers assigning the resource to worker B. The application needs to prevent
+stale writes from A without losing track of work A already committed.
+This illustrates the contracts; RC1 does not ship a failover controller.
 
 1. **Record evidence.** An authenticated producer publishes an observation about A.
    The runtime checks trust and replay history. An exact replay is different
@@ -56,6 +65,9 @@ implementation. It would have to preserve the required consistency, failure
 and recovery semantics. Trincaro-State is not a replacement for etcd,
 Memberlist, Olric or Redis. RC1 offers no adapters for those systems.
 
-**Outside RC1:** experimental ECA and MQTT integration are not supported
-product interfaces. Provider composition and standalone hosting are future
-directions, not selectable runtime modes. See the [roadmap](../README.md#roadmap).
+**Outside RC1:** a scheduler, service controller or messaging system could
+consume these contracts. Trincaro-MQTT is one experimental consumer, not a
+dependency. Experimental external authority integrations (ECA) are not
+supported product interfaces. Provider composition and standalone hosting
+are future directions, not selectable runtime modes. See the
+[roadmap](../README.md#roadmap).

@@ -1,26 +1,28 @@
 # Trincaro-State
 
-Trincaro-State is an open source, semantic-first distributed control plane engine.
+Trincaro-State is a general-purpose semantic-first distributed control plane engine for distributed applications.
 
-It separates what a distributed application knows, what it considers admissible,
-who has authority, and which effects may safely commit.
+It gives applications explicit contracts for four questions: What have we
+observed? What action can we propose? Who has authority? What must still be
+true when a change commits?
 
 **[v0.1.0-rc.1](https://github.com/trincaro/state/releases/tag/v0.1.0-rc.1) · Open Source Developer Preview**
 — an application-embedded Rust library distributed as source for Linux x86_64.
-Your application hosts it. It is not a turnkey server and carries no production SLA.
+Your application hosts it. It is neither a turnkey server nor a general-purpose
+application database. There is no production SLA.
 
 [Architecture](docs/architecture.md) · [Get started](#getting-started) · [Roadmap](#roadmap) · [Release limits](RELEASE.md#scope-and-limits) · [Security](SECURITY.md)
 
 ## Why separate observation from authority?
 
-Suppose a node stops hearing from the current owner of a resource. Can another
-node safely take over? A membership event can explain **why to consider a
-change**. It cannot establish that the previous owner is fenced out or that
-a write already in flight did not commit.
+Suppose a controller stops receiving heartbeats from a worker. Can it safely
+assign that worker's resources to a successor? The original worker might still
+be running. Its last write might have committed even if the reply was lost.
 
-Trincaro-State grew out of building distributed MQTT infrastructure. Discovery,
-membership, replicated state, consensus and persistence each answered part of
-the question. Combining their answers correctly was left to the application.
+Membership can tell the controller that a worker appears unreachable. It
+cannot, by itself, prevent that worker from writing again. A safe handoff
+requires rules for transferring authority, rejecting stale writes and
+reconciling operations whose outcomes are unknown.
 
 The goal is to express those decisions as contracts that survive a change of
 infrastructure, without pretending that different consistency guarantees are
@@ -28,7 +30,7 @@ interchangeable.
 
 ```mermaid
 flowchart TD
-    A["Applications"] --> B["Semantic contracts"]
+    A["Applications: controllers, services and workers"] --> B["Semantic contracts"]
     B --> C["Trincaro-State control plane"]
     C --> D["RC1 implementations"]
     D --> E["Evidence and projections"]
@@ -82,10 +84,13 @@ before provisioning, backing up or recovering a group.
 
 ## Where this could help
 
-Consider service ownership, cluster lifecycle decisions, stateful application
-coordination, or the control plane of a messaging or IoT system. The common
-question is whether a proposed change is still admissible when it commits.
-These are potential uses, not ready-made integrations or MQTT availability claims.
+- **Worker coordination:** when a job moves to a successor, which worker may publish the result?
+- **Controller reconciliation:** after a lost reply, did the requested change already commit?
+- **Service lifecycle:** which controller may retire a resource while observers disagree about its state?
+
+These are design examples, not ready-to-deploy integrations. Experience
+building distributed MQTT infrastructure inspired the project; the engine
+does not depend on MQTT.
 
 ## Roadmap
 
@@ -101,8 +106,8 @@ delivery commitments.
 Model membership, discovery, observational state, authority, storage and
 transport as [distinct provider capabilities](docs/architecture.md#provider-direction).
 Explore adapters and composition only where the required guarantees can be
-demonstrated. Standalone hosting, canonical ECA
-integration and MQTT integration are separate future work. ECA, MQTT writer
+demonstrated. Standalone hosting and canonical integration of experimental
+external authority work (ECA) are separate future goals. ECA, MQTT writer
 activation and D3 dissemination are outside this preview.
 
 ## Security, licensing and contributions
