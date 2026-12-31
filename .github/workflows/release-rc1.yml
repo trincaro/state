@@ -12,7 +12,8 @@ jobs:
   sign:
     if: >-
       github.repository == 'trincaro/state' &&
-      github.repository_id == vars.STATE_PUBLIC_REPOSITORY_ID &&
+      github.repository_id == '1519607384' &&
+      github.actor_id == '77635411' &&
       github.event.repository.visibility == 'public' &&
       github.ref == 'refs/tags/v0.1.0-rc.1' &&
       github.ref_protected &&
@@ -24,7 +25,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Require independent approval of release and transparency metadata
+      # Manual approval by the sole maintainer is owner authorization, not independent review.
+      - name: Check owner-authorized release and transparency metadata
         env:
           APPROVED: ${{ vars.STATE_RC1_APPROVED_SHA }}
           TRANSPARENCY: ${{ vars.STATE_RC1_PUBLIC_LOG_APPROVED }}
@@ -35,13 +37,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify source relationship and exact publication set
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 00b5bb8210791aaca137108a3abc576193a5d6f2
+          test "$(git rev-parse HEAD^)" = 529e5250af1d8c7c2d6e165686be2e9e9b7e380c
+          test "$(git rev-parse HEAD^^)" = 00b5bb8210791aaca137108a3abc576193a5d6f2
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/release-rc1.yml
           python3 -B release/rc1/assemble.py publish
           cd publish
           echo '01375e6de2956e67b55244d065b8fd870c99138fc34e4f2ceaca5920476a0c3b  SHA256SUMS' | sha256sum --strict -c -
