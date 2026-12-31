@@ -1,0 +1,14 @@
+[
+  {"capacity":1,"steps":[
+    {"from":2,"kind":"join","active":[2],"passive":[]},
+    {"from":3,"kind":"neighbor_low","active":[2],"passive":[]},
+    {"from":3,"kind":"join","active":[3],"passive":[2]},
+    {"from":3,"kind":"disconnect","active":[],"passive":[3]}
+  ]},
+  {"capacity":2,"steps":[
+    {"from":2,"kind":"join","active":[2],"passive":[]},
+    {"from":2,"kind":"forward_join","subject":3,"active":[2],"passive":[3]},
+    {"from":2,"kind":"shuffle_empty","active":[2],"passive":[3]},
+    {"from":3,"kind":"neighbor_low","active":[2,3],"passive":[]}
+  ]}
+]

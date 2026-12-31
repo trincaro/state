@@ -1,0 +1,6 @@
+Trincaro-State — Open Source Developer Preview
+The adapter in crates/state-runtime/src/raft_authority/legacy.rs is adapted
+from OpenRaft 0.9.25 src/storage/adapter.rs (Databend Authors, Anthony Dodd).
+It uses external imports and omits the internal Sealed implementation.
+See crates/state-runtime/third-party/openraft/Apache-2.0.txt.
+This attribution does not imply endorsement.

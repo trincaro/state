@@ -1,0 +1,241 @@
+syntax = "proto3";
+
+package trincaro.state.consumer.v1;
+
+service ConsumerService {
+  rpc PublishEvidence(PublishEvidenceRequest) returns (PublishEvidenceResponse);
+  rpc QueryObserverProjection(QueryObserverProjectionRequest) returns (QueryObserverProjectionResponse);
+  rpc PrepareEffectAttempt(PrepareEffectAttemptRequest) returns (PrepareEffectAttemptResponse);
+  rpc AttemptGuardedEffect(AttemptGuardedEffectRequest) returns (AttemptGuardedEffectResponse);
+  rpc ReconcileEffectOutcome(ReconcileEffectOutcomeRequest) returns (ReconcileEffectOutcomeResponse);
+}
+
+message ProtocolVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+message EvidenceEnvelope {
+  uint32 format_version = 1;
+  string producer_node_identity = 2;
+  string producer_incarnation = 3;
+  string signing_key_generation = 4;
+  string domain = 5;
+  string namespace = 6;
+  uint64 revision = 7;
+  string schema = 8;
+  bytes semantic_fingerprint = 9;
+  bytes payload_digest = 10;
+  string credential_reference = 11;
+  bytes signature = 12;
+}
+
+message PublishEvidenceRequest {
+  ProtocolVersion protocol_version = 1;
+  EvidenceEnvelope envelope = 2;
+  bytes payload = 3;
+}
+
+enum PublicationStatus {
+  PUBLICATION_STATUS_UNSPECIFIED = 0;
+  PUBLICATION_STATUS_ACCEPTED = 1;
+  PUBLICATION_STATUS_EXACT = 2;
+  PUBLICATION_STATUS_STALE = 3;
+  PUBLICATION_STATUS_CONFLICT = 4;
+  PUBLICATION_STATUS_REJECTED_SUPERSEDED = 5;
+  PUBLICATION_STATUS_INVALID_SIGNATURE = 6;
+  PUBLICATION_STATUS_UNKNOWN_TRUST = 7;
+  PUBLICATION_STATUS_RETIRED_OR_REVOKED = 8;
+  PUBLICATION_STATUS_RESOURCE_REJECTED = 9;
+  PUBLICATION_STATUS_STORAGE_FAILURE = 10;
+  PUBLICATION_STATUS_UNKNOWN_AFTER_DURABLE = 11;
+}
+
+message PublishEvidenceResponse {
+  PublicationStatus status = 1;
+}
+
+// The only C2a projection is an authorized retained-Evidence reference view.
+// Unknown numeric values are rejected; no default view is assumed.
+enum ProjectionKind {
+  PROJECTION_KIND_UNSPECIFIED = 0;
+  PROJECTION_KIND_RETAINED_ACCEPTED_REFERENCES = 1;
+}
+
+message QueryObserverProjectionRequest {
+  ProtocolVersion protocol_version = 1;
+  string observer_identity = 2;
+  string projection_identity = 3;
+  uint64 projection_version = 4;
+  ProjectionKind projection_kind = 5;
+}
+
+message EvidenceReference {
+  string producer_node_identity = 1;
+  string producer_incarnation = 2;
+  string domain = 3;
+  string namespace = 4;
+  uint64 revision = 5;
+  bytes semantic_fingerprint = 6;
+}
+
+message QueryObserverProjectionResponse {
+  repeated EvidenceReference evidence = 1;
+}
+
+message VersionedIdentity {
+  string identity = 1;
+  uint64 version = 2;
+}
+
+message ConsumerScope {
+  string domain = 1;
+  string namespace = 2;
+}
+
+message ProjectionCompleteness {
+  string dependency_id = 1;
+  string proof_reference = 2;
+  bool complete = 3;
+  bool fresh = 4;
+}
+
+message CandidateBinding {
+  VersionedIdentity effect_spec = 1;
+  VersionedIdentity policy = 2;
+  VersionedIdentity derivation = 3;
+  VersionedIdentity configuration = 4;
+  string observer_identity = 5;
+  string projection_identity = 6;
+  uint64 projection_version = 7;
+  repeated EvidenceReference evidence = 8;
+  repeated ProjectionCompleteness completeness = 9;
+}
+
+message CandidateDerivationInput {
+  string candidate_id = 1;
+  CandidateBinding binding = 2;
+}
+
+message EffectPreparationContext {
+  VersionedIdentity policy = 1;
+  VersionedIdentity derivation = 2;
+  VersionedIdentity configuration = 3;
+}
+
+enum GuardKind {
+  GUARD_KIND_UNSPECIFIED = 0;
+  GUARD_KIND_NO_AUTHORITY = 1;
+  GUARD_KIND_CURRENT_AUTHORITY = 2;
+  GUARD_KIND_MONOTONIC_FENCE = 3;
+  GUARD_KIND_LEASE = 4;
+  GUARD_KIND_CONSUMER_DEFINED = 5;
+}
+
+message GuardEvidence {
+  GuardKind kind = 1;
+  string resource = 2;
+  string authority_holder = 3;
+  uint64 authority_generation = 4;
+  uint64 fence_token = 5;
+  uint64 lease_expires_at = 6;
+  string lease_clock_contract = 7;
+  string consumer_guard_identity = 8;
+  uint64 consumer_guard_version = 9;
+}
+
+// This reference is obtained during preparation before submission. It is
+// retained by the caller to reconcile a lost attempt response, not a bearer
+// capability to execute an effect.
+message DurableReconciliationReference {
+  string sink_domain = 1;
+  string request_identity = 2;
+  bytes operation_binding = 3;
+  VersionedIdentity effect_spec = 4;
+  string candidate_id = 5;
+  string resource = 6;
+  string operation_identity = 7;
+  bytes operation_parameters = 8;
+  GuardEvidence guard = 9;
+}
+
+message PrepareEffectAttemptRequest {
+  ProtocolVersion protocol_version = 1;
+  ConsumerScope scope = 2;
+  VersionedIdentity effect_spec = 3;
+  string observer_identity = 4;
+  string projection_identity = 5;
+  uint64 projection_version = 6;
+  CandidateDerivationInput candidate = 7;
+  EffectPreparationContext context = 8;
+  // Chosen by the client before the later AttemptGuardedEffect RPC.
+  string request_identity = 9;
+  string attempt_id = 10;
+  GuardEvidence planned_guard = 11;
+}
+
+message PreparedAttemptReference {
+  string handle = 1;
+  DurableReconciliationReference reconciliation = 2;
+}
+
+message PrepareEffectAttemptResponse {
+  PreparedAttemptReference prepared = 1;
+}
+
+message AttemptGuardedEffectRequest {
+  ProtocolVersion protocol_version = 1;
+  string handle = 2;
+  GuardEvidence guard = 3;
+  string attempt_id = 4;
+  string request_identity = 5;
+  DurableReconciliationReference reconciliation = 6;
+}
+
+enum EffectOutcomeKind {
+  EFFECT_OUTCOME_KIND_UNSPECIFIED = 0;
+  EFFECT_OUTCOME_KIND_CONFIRMED_DURABLE_COMMIT = 1;
+  EFFECT_OUTCOME_KIND_HISTORICAL_COMMITTED_RECEIPT = 2;
+  EFFECT_OUTCOME_KIND_REJECTED_BINDING = 3;
+  EFFECT_OUTCOME_KIND_REQUEST_BINDING_CONFLICT = 4;
+  EFFECT_OUTCOME_KIND_REJECTED_OBLIGATION = 5;
+  EFFECT_OUTCOME_KIND_REJECTED_AUTHORITY = 6;
+  EFFECT_OUTCOME_KIND_REJECTED_FENCE = 7;
+  EFFECT_OUTCOME_KIND_REJECTED_CAPACITY = 8;
+  EFFECT_OUTCOME_KIND_UNSUPPORTED_GUARD_CONTRACT = 9;
+  EFFECT_OUTCOME_KIND_DEFINITIVE_PRECOMMIT_FAILURE = 10;
+  EFFECT_OUTCOME_KIND_UNKNOWN_COMMIT_OUTCOME = 11;
+  EFFECT_OUTCOME_KIND_NOT_FOUND_IN_CONSISTENT_SNAPSHOT = 12;
+  EFFECT_OUTCOME_KIND_RECONCILIATION_UNAVAILABLE = 13;
+  EFFECT_OUTCOME_KIND_CORRUPT_OR_INCONSISTENT_DURABLE_STATE = 14;
+}
+
+message DurableEffectReceipt {
+  string sink_domain = 1;
+  string request_identity = 2;
+  VersionedIdentity effect_spec = 3;
+  string candidate_id = 4;
+  string resource = 5;
+  string operation_identity = 6;
+  bytes operation_parameters = 7;
+  uint64 commit_sequence = 8;
+  GuardEvidence guard = 9;
+  string storage_version = 10;
+}
+
+message AttemptGuardedEffectResponse {
+  EffectOutcomeKind outcome = 1;
+  DurableEffectReceipt receipt = 2;
+  string dependency_id = 3;
+}
+
+message ReconcileEffectOutcomeRequest {
+  ProtocolVersion protocol_version = 1;
+  ConsumerScope scope = 2;
+  DurableReconciliationReference reconciliation = 3;
+}
+
+message ReconcileEffectOutcomeResponse {
+  EffectOutcomeKind outcome = 1;
+  DurableEffectReceipt receipt = 2;
+}
