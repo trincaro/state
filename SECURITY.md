@@ -8,9 +8,8 @@ best effort; no commercial response-time guarantee or fixed support lifetime.
 
 ## Reporting privately
 
-Preferred channel: GitHub Private Vulnerability Reporting for
-trincaro/state. **Not verified operational at preparation.**
-If available, open Security → Report a vulnerability and confirm the private
+Use [GitHub Private Vulnerability Reporting](https://github.com/trincaro/state/security/advisories/new)
+for trincaro/state. Confirm the private
 destination before submission. Otherwise use an already authenticated
 private maintainer contact to arrange a protected exchange. If none exists,
 request a private channel without disclosing details. Never submit sensitive
