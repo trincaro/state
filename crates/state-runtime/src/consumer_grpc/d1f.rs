@@ -4,7 +4,8 @@ use crate::consumer_protocol::ConsumerAuthorizationPolicy;
 use crate::raft_authority::{
     host::RedbHost,
     lifecycle::{
-        Action, DISCLOSE_EFFECT, EFFECT, ISSUE, Intent, Registration, RequestKey, ResultKind,
+        ACK, ADVANCE, Action, DISCLOSE_EFFECT, EFFECT, ISSUE, Intent, RETIRE, ReceiptReference,
+        Registration, RequestKey, ResultKind, SEAL, STATUS,
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -17,7 +18,11 @@ use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 mod generated {
     tonic::include_proto!("trincaro.state.d1f.v1.Effects");
 }
+mod management {
+    tonic::include_proto!("trincaro.state.d1f.lifecycle.v1.Lifecycle");
+}
 use generated::effects_server::{Effects, EffectsServer};
+use management::lifecycle_server::{Lifecycle, LifecycleServer};
 
 #[derive(Default)]
 struct CanonicalBytes {}
@@ -67,6 +72,52 @@ struct Envelope {
     intent: Intent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    Submit,
+    Reconcile,
+    Status,
+    AcknowledgeEffect,
+    SealThrough,
+    RetireThrough,
+    AdvanceGeneration,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Control {
+    version: u32,
+    group: [u8; 32],
+    operation: Operation,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Operation {
+    Status,
+    AcknowledgeEffect {
+        reference: ReceiptReference,
+        intent: Intent,
+    },
+    SealThrough {
+        generation: u64,
+        through: u64,
+    },
+    RetireThrough {
+        generation: u64,
+        through: u64,
+    },
+    AdvanceGeneration {
+        generation: u64,
+    },
+}
+
+enum Call {
+    Order(Action),
+    Read(Envelope),
+    Status,
+}
+
 struct Binding {
     group: [u8; 32],
     registration: Registration,
@@ -74,16 +125,73 @@ struct Binding {
 }
 
 impl Binding {
-    fn authorized(&self, caller: &TrustedCallerContext, submit: bool) -> bool {
+    fn authorized(&self, caller: &TrustedCallerContext, method: Method) -> bool {
         self.policy.authorize_lifecycle(
             caller,
             &self.registration,
-            if submit {
-                ISSUE | EFFECT
-            } else {
-                DISCLOSE_EFFECT
+            match method {
+                Method::Submit => ISSUE | EFFECT,
+                Method::Reconcile => DISCLOSE_EFFECT,
+                Method::Status => STATUS,
+                Method::AcknowledgeEffect => ACK | DISCLOSE_EFFECT,
+                Method::SealThrough => SEAL,
+                Method::RetireThrough => RETIRE,
+                Method::AdvanceGeneration => ADVANCE,
             },
         )
+    }
+
+    fn call(&self, method: Method, bytes: &[u8]) -> Option<Call> {
+        if matches!(method, Method::Submit | Method::Reconcile) {
+            let req = self.decode(bytes)?;
+            return Some(if method == Method::Submit {
+                Call::Order(Action::Submit {
+                    key: req.key,
+                    intent: req.intent,
+                })
+            } else {
+                Call::Read(req)
+            });
+        }
+        let frame: Control = serde_json::from_slice(bytes).ok()?;
+        if frame.version != 1
+            || frame.group != self.group
+            || serde_json::to_vec(&frame).ok()? != bytes
+        {
+            return None;
+        }
+        Some(match (method, frame.operation) {
+            (Method::Status, Operation::Status) => Call::Status,
+            (Method::AcknowledgeEffect, Operation::AcknowledgeEffect { reference, intent }) => {
+                Call::Order(self.registration.consumer_ack(reference, intent)?)
+            }
+            (
+                Method::SealThrough,
+                Operation::SealThrough {
+                    generation,
+                    through,
+                },
+            ) if generation > 0 && through > 0 => Call::Order(Action::Seal {
+                generation,
+                through,
+            }),
+            (
+                Method::RetireThrough,
+                Operation::RetireThrough {
+                    generation,
+                    through,
+                },
+            ) if generation > 0 && through > 0 => Call::Order(Action::Retire {
+                generation,
+                through,
+            }),
+            (Method::AdvanceGeneration, Operation::AdvanceGeneration { generation })
+                if generation > 0 =>
+            {
+                Call::Order(Action::Advance { generation })
+            }
+            _ => return None,
+        })
     }
 
     fn decode(&self, bytes: &[u8]) -> Option<Envelope> {
@@ -102,6 +210,7 @@ struct Service {
     binding: Binding,
     submit: Arc<AdmissionController>,
     read: Arc<AdmissionController>,
+    controls: Arc<AdmissionController>,
     supervisor: Arc<RpcExecutionSupervisor>,
 }
 
@@ -118,6 +227,39 @@ pub async fn serve(
     config: ListenerConfig,
     listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_inner(host, config, listener, shutdown, false).await
+}
+
+/// Explicitly enable domain-wide receipt management in addition to Effects v1.
+/// Coordinate all producers and retain durable client outcomes before ACK.
+pub async fn serve_with_lifecycle(
+    host: Arc<RedbHost>,
+    config: ListenerConfig,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_inner(host, config, listener, shutdown, true).await
+}
+
+fn lifecycle_routes<T: Lifecycle>(
+    enabled: bool,
+    handler: T,
+    limits: &GrpcTransportLimits,
+) -> Option<LifecycleServer<T>> {
+    enabled.then(|| {
+        LifecycleServer::new(handler)
+            .max_decoding_message_size(limits.max_decoding_message_bytes)
+            .max_encoding_message_size(limits.max_encoding_message_bytes)
+    })
+}
+
+async fn serve_inner(
+    host: Arc<RedbHost>,
+    config: ListenerConfig,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    enabled: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let registration: Registration = serde_json::from_slice(&config.registration_json)?;
     let mut policy = ConsumerAuthorizationPolicy::default();
@@ -151,6 +293,7 @@ pub async fn serve(
     };
     let submit = pool(8)?;
     let read = pool(2)?;
+    let controls = pool(2)?;
     if host.servicing.swap(true, Ordering::AcqRel) {
         return Err("consumer service already owned".into());
     }
@@ -164,8 +307,10 @@ pub async fn serve(
         },
         submit,
         read,
+        controls,
         supervisor: supervisor.clone(),
     });
+    let lifecycle = lifecycle_routes(enabled, Handler(service.clone()), &limits);
     let rpc = EffectsServer::new(Handler(service))
         .max_decoding_message_size(limits.max_decoding_message_bytes)
         .max_encoding_message_size(limits.max_encoding_message_bytes);
@@ -173,6 +318,7 @@ pub async fn serve(
     let result = Server::builder()
         .tls_config(tls)?
         .add_service(rpc)
+        .add_optional_service(lifecycle)
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async move {
             shutdown.await;
             closing.close_and_drain().await;
@@ -191,15 +337,43 @@ type Output = Result<Response<Vec<u8>>, Box<Status>>;
 #[tonic::async_trait]
 impl Effects for Handler {
     async fn submit(&self, request: Input) -> Result<Response<Vec<u8>>, Status> {
-        self.invoke(request, true).await.map_err(|e| *e)
+        self.invoke(request, Method::Submit).await.map_err(|e| *e)
     }
     async fn reconcile(&self, request: Input) -> Result<Response<Vec<u8>>, Status> {
-        self.invoke(request, false).await.map_err(|e| *e)
+        self.invoke(request, Method::Reconcile)
+            .await
+            .map_err(|e| *e)
     }
 }
 
+#[tonic::async_trait]
+impl Lifecycle for Handler {
+    async fn status(&self, request: Input) -> Result<Response<Vec<u8>>, Status> {
+        self.invoke(request, Method::Status).await.map_err(|e| *e)
+    }
+    async fn acknowledge_effect(&self, request: Input) -> Result<Response<Vec<u8>>, Status> {
+        self.invoke(request, Method::AcknowledgeEffect)
+            .await
+            .map_err(|e| *e)
+    }
+    async fn seal_through(&self, request: Input) -> Result<Response<Vec<u8>>, Status> {
+        self.invoke(request, Method::SealThrough)
+            .await
+            .map_err(|e| *e)
+    }
+    async fn retire_through(&self, request: Input) -> Result<Response<Vec<u8>>, Status> {
+        self.invoke(request, Method::RetireThrough)
+            .await
+            .map_err(|e| *e)
+    }
+    async fn advance_generation(&self, request: Input) -> Result<Response<Vec<u8>>, Status> {
+        self.invoke(request, Method::AdvanceGeneration)
+            .await
+            .map_err(|e| *e)
+    }
+}
 impl Handler {
-    async fn invoke(&self, request: Input, submit: bool) -> Output {
+    async fn invoke(&self, request: Input, method: Method) -> Output {
         let start = Instant::now();
         let max = RpcLifecycleLimits::default().max_deadline;
         let budget = match request.metadata().get("grpc-timeout") {
@@ -212,12 +386,12 @@ impl Handler {
             )));
         }
         let deadline = start + budget;
-        tokio::time::timeout_at(deadline.into(), self.handle(request, submit, deadline))
+        tokio::time::timeout_at(deadline.into(), self.handle(request, method, deadline))
             .await
             .map_err(|_| Status::deadline_exceeded("outcome unknown"))?
     }
 
-    async fn handle(&self, request: Input, submit: bool, deadline: Instant) -> Output {
+    async fn handle(&self, request: Input, method: Method, deadline: Instant) -> Output {
         let service = &self.0;
         let chain = request
             .extensions()
@@ -233,7 +407,7 @@ impl Handler {
             })
             .ok_or_else(|| Status::permission_denied("unmapped consumer"))?;
         let binding = &service.binding;
-        if !binding.authorized(&caller, submit) {
+        if !binding.authorized(&caller, method) {
             return Err(Box::new(Status::permission_denied("action denied")));
         }
         let mut stream = request.into_inner();
@@ -250,13 +424,17 @@ impl Handler {
         {
             return Err(Box::new(Status::invalid_argument("multiple messages")));
         }
-        let input = binding
-            .decode(&bytes)
-            .ok_or_else(|| Status::invalid_argument("invalid effect"))?;
-        let pool = if submit {
-            &service.submit
-        } else {
-            &service.read
+        let input = binding.call(method, &bytes).ok_or_else(|| {
+            Status::invalid_argument(if matches!(method, Method::Submit | Method::Reconcile) {
+                "invalid effect"
+            } else {
+                "invalid lifecycle frame"
+            })
+        })?;
+        let pool = match method {
+            Method::Submit => &service.submit,
+            Method::Reconcile | Method::Status => &service.read,
+            _ => &service.controls,
         };
         let permit = pool.acquire(caller.caller().clone(), deadline).await?;
         if Instant::now() >= deadline {
@@ -271,20 +449,16 @@ impl Handler {
                 let _permit = permit;
                 let node = &owned.host.node;
                 let policy = &owned.binding.policy;
-                if submit {
-                    node.order_lifecycle(
-                        policy,
-                        &caller,
-                        Action::Submit {
-                            key: input.key,
-                            intent: input.intent,
-                        },
-                    )
-                    .await
-                    .unwrap_or(ResultKind::Unavailable)
-                } else {
-                    node.reconcile_lifecycle(policy, &caller, &input.key, &input.intent)
+                match input {
+                    Call::Order(action) => node
+                        .order_lifecycle(policy, &caller, action)
                         .await
+                        .unwrap_or(ResultKind::Unavailable),
+                    Call::Read(input) => {
+                        node.reconcile_lifecycle(policy, &caller, &input.key, &input.intent)
+                            .await
+                    }
+                    Call::Status => node.lifecycle_status(policy, &caller).await,
                 }
             })
         });
@@ -307,6 +481,41 @@ impl Handler {
                     .map_err(|_| Status::internal("response unavailable"))?,
             )),
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn local_call(
+    registration: Registration,
+    method: &str,
+    bytes: &[u8],
+) -> (Option<Action>, Option<(RequestKey, Intent)>) {
+    let method = match method {
+        "Status" => Method::Status,
+        "Submit" => Method::Submit,
+        "Reconcile" => Method::Reconcile,
+        "SealThrough" => Method::SealThrough,
+        "RetireThrough" => Method::RetireThrough,
+        "AcknowledgeEffect" => Method::AcknowledgeEffect,
+        "AdvanceGeneration" => Method::AdvanceGeneration,
+        _ => panic!(),
+    };
+    let mut policy = ConsumerAuthorizationPolicy::default();
+    assert!(policy.configure_lifecycle_grant(registration.clone()));
+    let b = Binding {
+        group: [9; 32],
+        registration,
+        policy,
+    };
+    let caller = TrustedCallerContext::from_verified_transport(
+        crate::consumer_protocol::ConsumerIdentity("reference-proposer".into()),
+    )
+    .unwrap();
+    assert!(b.authorized(&caller, method));
+    match b.call(method, bytes).expect("canonical wire request") {
+        Call::Order(a) => (Some(a), None),
+        Call::Read(e) => (None, Some((e.key, e.intent))),
+        Call::Status => (None, None),
     }
 }
 
@@ -356,10 +565,10 @@ mod tests {
             (ISSUE | EFFECT | DISCLOSE_EFFECT, true, true),
         ] {
             let b = binding(mask);
-            assert_eq!(b.authorized(&caller("owner"), true), submit);
-            assert_eq!(b.authorized(&caller("owner"), false), read);
-            assert!(!b.authorized(&caller("stranger"), true));
-            assert!(!b.authorized(&caller("stranger"), false));
+            assert_eq!(b.authorized(&caller("owner"), Method::Submit), submit);
+            assert_eq!(b.authorized(&caller("owner"), Method::Reconcile), read);
+            assert!(!b.authorized(&caller("stranger"), Method::Submit));
+            assert!(!b.authorized(&caller("stranger"), Method::Reconcile));
             assert!(b.decode(&bytes).is_some());
         }
     }
@@ -384,5 +593,88 @@ mod tests {
         let mut other = envelope();
         other.group[2] = 0;
         assert!(b.decode(&serde_json::to_vec(&other).unwrap()).is_none());
+    }
+
+    #[test]
+    fn lifecycle_control_binding() {
+        let caller = |name: &str| {
+            TrustedCallerContext::from_verified_transport(ConsumerIdentity(name.into())).unwrap()
+        };
+        let reference=serde_json::from_value(json!({"key":envelope().key,"sequence":1,"applied":{"leader_id":{"term":1,"node_id":1},"index":3}})).unwrap();
+        for (method, op, needed) in [
+            (Method::Status, Operation::Status, STATUS),
+            (
+                Method::AcknowledgeEffect,
+                Operation::AcknowledgeEffect {
+                    reference,
+                    intent: envelope().intent,
+                },
+                ACK | DISCLOSE_EFFECT,
+            ),
+            (
+                Method::SealThrough,
+                Operation::SealThrough {
+                    generation: 1,
+                    through: 1,
+                },
+                SEAL,
+            ),
+            (
+                Method::RetireThrough,
+                Operation::RetireThrough {
+                    generation: 1,
+                    through: 1,
+                },
+                RETIRE,
+            ),
+            (
+                Method::AdvanceGeneration,
+                Operation::AdvanceGeneration { generation: 1 },
+                ADVANCE,
+            ),
+        ] {
+            let b = binding(needed);
+            assert!(b.authorized(&caller("owner"), method));
+            assert!(!b.authorized(&caller("other"), method));
+            for bit in (0..10).map(|i| 1 << i).filter(|bit| bit & needed != 0) {
+                assert!(!binding(1023 ^ bit).authorized(&caller("owner"), method));
+            }
+            let mut control = Control {
+                version: 1,
+                group: [9; 32],
+                operation: op,
+            };
+            let wire = serde_json::to_string(&control).unwrap();
+            assert!(b.call(method, wire.as_bytes()).is_some());
+            assert!(
+                b.call(
+                    if method == Method::Status {
+                        Method::SealThrough
+                    } else {
+                        Method::Status
+                    },
+                    wire.as_bytes()
+                )
+                .is_none()
+            );
+            for altered in [
+                format!("{wire} "),
+                wire.replacen('{', "{\"caller\":0,", 1),
+                wire.replacen(":1", ":2", 1),
+                wire.replace("orders", "wrong"),
+                wire.replace("\"sequence\":1", "\"sequence\":0"),
+                wire.replace("\"generation\":1", "\"generation\":0"),
+                wire.replace("\"through\":1", "\"through\":0"),
+            ] {
+                if altered != wire {
+                    assert!(b.call(method, altered.as_bytes()).is_none());
+                }
+            }
+            control.group[0] = 0;
+            assert!(
+                b.call(method, &serde_json::to_vec(&control).unwrap())
+                    .is_none()
+            );
+        }
     }
 }

@@ -1,7 +1,7 @@
 # Developer Preview security
 
 Fabio Craviolatti is the project and initial security maintainer. Coverage:
-the 0.1.0-rc.1 Linux x86_64 embedded profiles in RELEASE.md. Not a
+the 0.1.0-rc.2 Linux x86_64 embedded profiles in RELEASE.md. Not a
 production service. Experimental integrations, conversions and unsupported
 recoveries are outside support. Maintenance and coordinated disclosure are
 best effort; no commercial response-time guarantee or fixed support lifetime.

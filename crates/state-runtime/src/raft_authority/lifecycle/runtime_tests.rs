@@ -1162,3 +1162,158 @@ pub(in crate::raft_authority) fn secure_maximal_replication_fixture()
         })
         .collect()
 }
+#[cfg(feature = "authority-redb")]
+mod public_flow {
+    use super::*;
+    mod flow {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/receipt_lifecycle/flow.rs"
+        ));
+    }
+    struct Local {
+        machine: PersistedAuthorityMachine,
+        reg: Registration,
+    }
+    impl flow::Client for Local {
+        async fn rpc(&mut self, method: &str, bytes: Vec<u8>) -> Vec<u8> {
+            let m = &mut self.machine;
+            let result =
+                match crate::consumer_grpc::d1f::local_call(self.reg.clone(), method, &bytes) {
+                    (Some(action), None) => issue(m, &self.reg, action),
+                    (None, Some((key, intent))) => lookup(m, &key, &intent),
+                    (None, None) => ResultKind::Status(m.lifecycle.as_ref().unwrap().status()),
+                    _ => unreachable!(),
+                };
+            assert!(validate_machine(m));
+            if m.commit_sequence == 8 && m.lifecycle.as_ref().unwrap().retired == 0 {
+                let ninth = key(&self.reg, 1, 9);
+                assert_eq!(
+                    lookup(m, &ninth, &effect(&self.reg, &ninth, 1)),
+                    ResultKind::OutsideWindow
+                );
+                assert_eq!(m.lifecycle_pairs.len(), 8);
+            }
+            if method == "AcknowledgeEffect" || method == "RetireThrough" {
+                let image = serde_json::to_vec(m).unwrap();
+                *m = serde_json::from_slice(&image).unwrap();
+                assert!(validate_machine(m));
+            }
+            serde_json::to_vec(&result).unwrap()
+        }
+    }
+    #[tokio::test]
+    async fn worker_reclaims_without_reuse() {
+        let dir = TestDirectory::new();
+        let bootstrap = qualify_fixture(&dir.path().join("evidence.redb"), "holder-b");
+        let reg = registration(&bootstrap);
+        let machine = PersistedAuthorityMachine {
+            decision_configuration: Some(bootstrap.record().clone()),
+            lifecycle: Some(Metadata::new(reg.clone())),
+            ..Default::default()
+        };
+        let mut worker = Local { machine, reg };
+        flow::exercise(&mut worker, [9; 32], dir.path()).await;
+        assert_eq!(worker.machine.commit_sequence, 9);
+        assert!(worker.machine.lifecycle_pairs.is_empty());
+        let metadata = worker.machine.lifecycle.unwrap();
+        assert_eq!(metadata.generation, 2);
+        assert_eq!(metadata.retired_successes, 9);
+    }
+
+    #[test]
+    fn wrong_ack_and_unconsumed_transfer_block_release() {
+        let dir = TestDirectory::new();
+        let bootstrap = qualify_fixture(&dir.path().join("evidence.redb"), "holder-b");
+        let reg = registration(&bootstrap);
+        let mut m = PersistedAuthorityMachine {
+            decision_configuration: Some(bootstrap.record().clone()),
+            lifecycle: Some(Metadata::new(reg.clone())),
+            ..Default::default()
+        };
+        let (_, caller) = auth(&reg);
+        let first = key(&reg, 1, 1);
+        let second = key(&reg, 1, 2);
+        let intent = effect(&reg, &first, 1);
+        let receipt = commit(issue(
+            &mut m,
+            &reg,
+            Action::Submit {
+                key: first.clone(),
+                intent: intent.clone(),
+            },
+        ));
+        let t = commit(issue(
+            &mut m,
+            &reg,
+            Action::Submit {
+                key: second.clone(),
+                intent: transfer(&bootstrap, &caller, &second, 0),
+            },
+        ));
+        assert!(
+            reg.consumer_ack(t.reference.clone(), t.intent.clone())
+                .is_none()
+        );
+        for i in 0..3 {
+            let mut r = receipt.reference.clone();
+            match i {
+                0 => r.sequence += 1,
+                1 => r.applied.index += 1,
+                _ => r.applied.leader_id.term += 1,
+            }
+            assert_eq!(
+                issue(&mut m, &reg, reg.consumer_ack(r, intent.clone()).unwrap()),
+                ResultKind::Opaque
+            );
+        }
+        let changed = reg
+            .consumer_ack(receipt.reference.clone(), effect(&reg, &first, 2))
+            .unwrap();
+        assert_eq!(issue(&mut m, &reg, changed), ResultKind::Conflict);
+        assert!(!m.lifecycle_pairs[0].acknowledged);
+        for _ in 0..2 {
+            assert_eq!(
+                issue(
+                    &mut m,
+                    &reg,
+                    reg.consumer_ack(receipt.reference.clone(), intent.clone())
+                        .unwrap()
+                ),
+                ResultKind::Acknowledged
+            );
+        }
+        issue(
+            &mut m,
+            &reg,
+            Action::Seal {
+                generation: 1,
+                through: 3,
+            },
+        );
+        let third = key(&reg, 1, 3);
+        assert_eq!(
+            lookup(&m, &third, &effect(&reg, &third, 1)),
+            ResultKind::SealedUnapplied
+        );
+        issue(
+            &mut m,
+            &reg,
+            Action::Retire {
+                generation: 1,
+                through: 3,
+            },
+        );
+        issue(&mut m, &reg, Action::Advance { generation: 1 });
+        assert_eq!(
+            m.lifecycle.as_ref().unwrap().status(),
+            Status {
+                generation: 1,
+                sealed: 3,
+                retired: 0
+            }
+        );
+        assert_eq!(m.lifecycle_pairs.len(), 2);
+        assert!(validate_machine(&m));
+    }
+}

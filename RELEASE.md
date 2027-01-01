@@ -1,4 +1,4 @@
-# 0.1.0-rc.1 — Open Source Developer Preview
+# 0.1.0-rc.2 — Open Source Developer Preview
 
 Application-embedded Rust distributed state and authority coordination engine.
 Linux x86_64 source kit for trusted host authors. Neither a turnkey server nor
@@ -8,9 +8,14 @@ authority decisions do not. Use [OPERATIONS.md](OPERATIONS.md) for builds,
 configuration, signed bootstrap, consumer examples, backup and recovery.
 No crates.io upload, stable ABI, universal upgrade path or binary installer.
 
-The locked dependency maintenance update addresses 11 advisory version
-matches. See THIRD_PARTY_NOTICES.md for remaining maintenance warnings.
-This does not certify applications or downstream dependency resolutions.
+## Functional changes
+
+This is a functional preview, not a security maintenance release.
+The [new authenticated D1f lifecycle](docs/D1F-LIFECYCLE.md) is off by default.
+An opted-in host supports repeated explicit receipt reclamation and generation
+closure. New examples cover signed observation and a worker completing nine
+effects in two cycles. Existing Submit and Reconcile clients need no changes.
+Third-party versions are unchanged; see THIRD_PARTY_NOTICES.md for maintenance notices.
 
 ## Product selection contract (supersedes only earlier fresh-default wording)
 
@@ -51,8 +56,8 @@ The coordinated redb restore recipe is not a JSON restore recipe.
   native redb D1-only and JSON migration deferred. JSON-PATH-01 and legacy
   JSON SID-01 remain. No automatic conversion, unsupported rollback, cloned
   voter, replacement reintegration, power-loss, disk-full or disaster recovery claim.
-- D1f Submit/Reconcile: **eight retained request slots**. No public
-  acknowledgment or retirement. Stop on exhaustion; no sustained mutation
+- D1f: **eight retained request slots**. Explicit ACK after durable
+  consumption, seal and eligible retirement; no sustained mutation
   availability claim. RISK-D2-READ-BARRIER-LIVENESS-01 remains open;
   unavailable is not a negative answer. WSL2_CLOCK_REQUALIFICATION_PARTIAL.
 - Experimental ECA, MQTT external authority/writer and D3 activation are
@@ -65,7 +70,7 @@ The coordinated redb restore recipe is not a JSON restore recipe.
 ## After preview (not prerequisites)
 
 1. Operational tooling, failure containment and supported upgrade pairs.
-2. Review public ACK/retirement and full receipt lifecycle separately.
+2. Define provider capabilities and improve developer diagnostics before implementing adapters.
 3. Consider standalone hosting, binary delivery and support policy.
 4. Evaluate canonical ECA integration independently.
 5. Separately qualify any ECA redb option.

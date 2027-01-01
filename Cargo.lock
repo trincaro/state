@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "trincaro-state-kernel"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "proptest",
  "sha2",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "trincaro-state-runtime"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "base64",
  "ed25519-dalek",

@@ -6,7 +6,7 @@ It gives applications explicit contracts for four questions: What have we
 observed? What action can we propose? Who has authority? What must still be
 true when a change commits?
 
-**[v0.1.0-rc.1](https://github.com/trincaro/state/releases/tag/v0.1.0-rc.1) · Open Source Developer Preview**
+**v0.1.0-rc.2 · Open Source Developer Preview**
 — an application-embedded Rust library distributed as source for Linux x86_64.
 Your application hosts it. It is neither a turnkey server nor a general-purpose
 application database. There is no production SLA.
@@ -32,7 +32,7 @@ interchangeable.
 flowchart TD
     A["Applications: controllers, services and workers"] --> B["Semantic contracts"]
     B --> C["Trincaro-State control plane"]
-    C --> D["RC1 implementations"]
+    C --> D["RC2 implementations"]
     D --> E["Evidence and projections"]
     D --> F["OpenRaft authority and guarded effects"]
     C -.-> G["Future provider adapters"]
@@ -50,7 +50,7 @@ database. [See the commit boundary and a worked example](docs/architecture.md).
 
 ## Available today
 
-| Capability | RC1 scope |
+| Capability | RC2 scope |
 | --- | --- |
 | Evidence and decisions | Authenticated Evidence publication, semantic validation, replay classification, observer-relative projections, candidate derivation and `EffectSpec` evaluation. |
 | Reference effects | Guarded execution at the reference sink and durable outcome reconciliation, not generic exactly-once execution. |
@@ -59,15 +59,18 @@ database. [See the commit boundary and a worked example](docs/architecture.md).
 | Storage | JSON for D1-only, explicit D2 JSON and compatible existing JSON stores. Fresh supported D2 provisioning defaults to redb with `authority-redb` compiled. No implicit migration or fallback. |
 | Operations | Automatic snapshots and compaction, validated original-store recovery within the documented custody model, local [operational observation](docs/adr/0016-operational-observation.md) and `authority-inspect`. |
 
-**D1f is bounded.** Its public operations are `Submit` and `Reconcile`.
-There are eight retained request slots and no public acknowledgment or
-retirement operation. Stop when full. This is not a sustained mutation API.
+**D1f still has eight retained slots.** `Submit` and `Reconcile` are unchanged.
+A trusted host can opt into [Lifecycle v1](docs/D1F-LIFECYCLE.md) with
+`serve_with_lifecycle`. Workers can then record durable consumption,
+acknowledge exact effects and explicitly retire eligible sealed prefixes.
+This lets them continue with new keys. Neither delivery nor ACK frees a slot.
+The original listener leaves management disabled.
 A lost reply is not proof of failure; reconcile the exact request. An
 unavailable authoritative read is not a negative answer.
 
 ## Getting started
 
-1. Download the [source kit](https://github.com/trincaro/state/releases/download/v0.1.0-rc.1/trincaro-state-0.1.0-rc.1.tar.gz) and accompanying files from the [official prerelease](https://github.com/trincaro/state/releases/tag/v0.1.0-rc.1). Follow [verification instructions](VERIFY.md) before extraction. GitHub's automatic archives are not the signed distribution kit.
+1. Use the v0.1.0-rc.2 source kit and accompanying files from the [release page](https://github.com/trincaro/state/releases). Follow [verification instructions](VERIFY.md) before extraction. GitHub's automatic archives are not the signed distribution kit.
 2. Follow the [installation and linking guide](OPERATIONS.md) for the Rust toolchain, native prerequisites and locked dependency cache. The kit is not vendored.
 3. From the extracted workspace, run the [storage selection example](crates/state-runtime/examples/storage.rs) in both configurations:
 
@@ -81,6 +84,10 @@ build, requesting the fresh D2 default returns a configuration error. The
 second build makes redb available. Reopening always requires the original
 backend. Read the [operator checklist](OPERATIONS.md#fresh-redb-d2-operator-checklist)
 before provisioning, backing up or recovering a group.
+
+Try [signed local observation](crates/state-runtime/examples/observe.rs)
+in a fresh private directory. For an already provisioned three-voter group,
+see the [worker receipt walkthrough](docs/D1F-LIFECYCLE.md#examples-linux-isolated-private-directories).
 
 ## Where this could help
 
@@ -96,10 +103,9 @@ does not depend on MQTT.
 
 ### In development
 
-Current design priorities are completing the public D1f receipt lifecycle,
-consolidating semantic provider contracts and making those contracts easier
-to use from application code. These are not additional RC1 operations or
-delivery commitments.
+Next: make provider guarantees explicit and easier to inspect from application code.
+Define requirements and unsupported combinations first. Implementing adapters
+and composing independently qualified providers are separate future steps.
 
 ### Future architectural direction
 

@@ -1,4 +1,4 @@
-# Trincaro State 0.1.0-rc.1 | installation and operator guide
+# Trincaro State 0.1.0-rc.2 | installation and operator guide
 
 For evaluators of the pinned source kit. This replaces historical private call names in the storage notes for host authors; it does not change any contract. No public admin protocol, turnkey daemon or production authorization.
 
@@ -52,7 +52,20 @@ result = authenticated_unary("/trincaro.state.d1f.v1.Effects/Submit", bytes)
 if outcome_unknown: authenticated_unary("/trincaro.state.d1f.v1.Effects/Reconcile", bytes)
 ```
 
-Example assumes the first unused slot. Preserve declaration order, explicit nulls and exact u64 integers. Use ADR-0015 and GuardedEffectCommand, not a generic sorted JSON map. Submit requires ISSUE and EFFECT; reconciliation requires DISCLOSE_EFFECT and a barrier; definitive shared-slot negatives require both disclosure permissions. Match complete receipt, intent, owner and applied LogId. Historical is not evidence that a different attempt committed. OpenAbsent is not final; Opaque is not absence. Unavailable, deadline or cancellation never proves rollback. Do not resubmit automatically. Eight retained slots can fill: stop then. No public ACK, retirement, transfer, rollover or reset method. Do not offer sustained writes on this interface.
+Example assumes the first unused slot. Preserve declaration order, explicit nulls and exact u64 integers. Use ADR-0015 and GuardedEffectCommand, not a generic sorted JSON map. Submit requires ISSUE and EFFECT; reconciliation requires DISCLOSE_EFFECT and a barrier; definitive shared-slot negatives require both disclosure permissions. Match complete receipt, intent, owner and applied LogId. Historical is not evidence that a different attempt committed. OpenAbsent is not final; Opaque is not absence. Unavailable, deadline or cancellation never proves rollback. Do not resubmit automatically. Eight retained slots can fill. Stop if the host cannot safely release capacity. No transfer or reset method is exposed.
+
+### Optional receipt management
+
+Use [Lifecycle v1](docs/D1F-LIFECYCLE.md) on the trusted redb host only.
+Keep `serve` for the two original methods or explicitly choose `serve_with_lifecycle`.
+Coordinate producers before closing a prefix. Preserve each exact request
+and durable application outcome before ACK. Confirm the returned retirement
+watermark before allocating beyond the old window. Never erase a journal to
+recover capacity. Follow the worker guide for inputs, example commands and recovery.
+
+Build the examples with `cargo build --frozen -p trincaro-state-runtime --features authority-redb --examples`.
+Run `observe` in a fresh private directory. Run `receipt_lifecycle` only with
+the documented fresh group and TLS configuration.
 
 ## Observe, stop, back up and restore
 

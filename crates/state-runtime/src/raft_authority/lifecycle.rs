@@ -374,6 +374,22 @@ pub(crate) struct Registration {
 
 #[cfg(feature = "authority-redb")]
 impl Registration {
+    pub(crate) fn consumer_ack(
+        &self,
+        reference: ReceiptReference,
+        intent: Intent,
+    ) -> Option<Action> {
+        if !self.effect_shape(&reference.key, &intent) {
+            return None;
+        }
+        let command = Command {
+            version: VERSION,
+            grant_version: self.grant_version,
+            action: Action::Ack { reference, intent },
+        };
+        command.matches(self).then_some(command.action)
+    }
+
     pub(crate) fn effect_shape(&self, key: &RequestKey, intent: &Intent) -> bool {
         matches!(intent, Intent::Effect(_))
             && self.matches_intent(key, intent)

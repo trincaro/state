@@ -12,7 +12,7 @@ how to determine the outcome of a change if the caller loses its reply.
 Worker A manages a resource. A controller stops receiving A's heartbeats and
 considers assigning the resource to worker B. The application needs to prevent
 stale writes from A without losing track of work A already committed.
-This illustrates the contracts; RC1 does not ship a failover controller.
+This illustrates the contracts; RC2 does not ship a failover controller.
 
 1. **Record evidence.** An authenticated producer publishes an observation about A.
    The runtime checks trust and replay history. An exact replay is different
@@ -27,7 +27,7 @@ This illustrates the contracts; RC1 does not ship a failover controller.
 4. **Enforce at the write boundary.** If the protected state is in an application
    database, a preceding State read and a later database write leave a gap.
    Ownership may change in between. The database needs an applicable guard
-   enforced with its mutation. RC1's reference sink is not that integration.
+   enforced with its mutation. RC2's reference sink is not that integration.
 5. **Resolve a lost reply.** Keep the original operation identity. Reconcile
    the same request against its durable outcome. A historical receipt describes
    that operation, not proof that a later submission committed. Do not retry
@@ -38,7 +38,8 @@ This illustrates the contracts; RC1 does not ship a failover controller.
 | Public surface | What the application can do | What it cannot infer |
 | --- | --- | --- |
 | [ConsumerService v1](protocol/r4ic-consumer-contract-v1.md) | Publish signed Evidence over authenticated gRPC, query projections, prepare and attempt reference effects, reconcile outcomes. | The authenticated caller need not be the Evidence producer. Neither identity alone grants permission to mutate a resource. |
-| [D1f on the redb D2 host](adr/0015-d1f-consumer.md) | Submit a guarded effect or reconcile the exact canonical request bytes on a dedicated authenticated listener. | This is not a ConsumerService method or voter administration API. Eight retained slots, no public acknowledgment or retirement. |
+| [D1f on the redb D2 host](adr/0015-d1f-consumer.md) | Submit a guarded effect or reconcile the exact canonical request bytes on a dedicated authenticated listener. | This is not a ConsumerService method or voter administration API. Eight retained slots shared across the domain. |
+| [Lifecycle v1](D1F-LIFECYCLE.md) | Explicitly enable Status, AcknowledgeEffect, SealThrough, RetireThrough and AdvanceGeneration on the trusted host. | ACK records durable consumption. Only eligible prefix retirement reclaims slots; transfer obligations cannot be bypassed. |
 
 These interfaces are not consecutive steps in an automatic pipeline. The host
 supplies trusted configuration, transport identities and permissions. Voter
@@ -63,9 +64,9 @@ under what failure conditions?** A common method name is not enough.
 A future adapter could use an external product, an embedded library or a native
 implementation. It would have to preserve the required consistency, failure
 and recovery semantics. Trincaro-State is not a replacement for etcd,
-Memberlist, Olric or Redis. RC1 offers no adapters for those systems.
+Memberlist, Olric or Redis. RC2 offers no adapters for those systems.
 
-**Outside RC1:** a scheduler, service controller or messaging system could
+**Outside RC2:** a scheduler, service controller or messaging system could
 consume these contracts. Trincaro-MQTT is one experimental consumer, not a
 dependency. Experimental external authority integrations (ECA) are not
 supported product interfaces. Provider composition and standalone hosting
