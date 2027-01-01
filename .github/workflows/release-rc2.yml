@@ -1,0 +1,88 @@
+name: Sign State RC2 manifest
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: state-release-rc2
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: >-
+      github.repository == 'trincaro/state' &&
+      github.repository_id == '1519607384' &&
+      github.actor_id == '77635411' &&
+      github.event.repository.visibility == 'public' &&
+      github.ref == 'refs/tags/v0.1.0-rc.2' &&
+      github.ref_protected &&
+      github.run_attempt == 1
+    environment: state-rc2-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Manual approval by the sole maintainer is owner authorization, not independent review.
+      - name: Check owner-authorized release and transparency metadata
+        env:
+          APPROVED: ${{ vars.STATE_RC2_APPROVED_SHA }}
+          TRANSPARENCY: ${{ vars.STATE_RC2_PUBLIC_LOG_APPROVED }}
+        run: |
+          set -euo pipefail
+          test "$APPROVED" = "$GITHUB_SHA"
+          test "$TRANSPARENCY" = "v0.1.0-rc.2"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify source relationship and exact publication set
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = e5ab36f52aba956b0b76d7b2a67e48abb8430ab1
+          test "$(git rev-parse HEAD^^)" = e1977e14152b4c0c83515ca94463ae5473a4fd90
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/release-rc2.yml
+          python3 -B release/rc2/assemble.py publish
+          cd publish
+          echo '3da318e09e0d81c8f13b2245f818146a88866253af1474b295418ae1ec926520  SHA256SUMS' | sha256sum --strict -c -
+          sha256sum --strict -c SHA256SUMS
+      - name: Sign and verify the checksum manifest only
+        working-directory: publish
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/cosign"
+          curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 -o "$tool"
+          echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  $tool" | sha256sum --strict -c -
+          chmod 700 "$tool"
+          "$tool" sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          "$tool" verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity https://github.com/trincaro/state/.github/workflows/release-rc2.yml@refs/tags/v0.1.0-rc.2 \
+            --certificate-github-workflow-repository trincaro/state \
+            --certificate-github-workflow-ref refs/tags/v0.1.0-rc.2 \
+            --certificate-github-workflow-trigger workflow_dispatch \
+            --certificate-github-workflow-sha "$GITHUB_SHA" SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: state-rc2-reviewed
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            publish/trincaro-state-0.1.0-rc.2.tar.gz
+            publish/SBOM.json
+            publish/PROVENANCE.json
+            publish/SHA256SUMS
+            publish/SHA256SUMS.sigstore.json
+            publish/SECURITY.md
+            publish/RELEASE.md
+            publish/OPERATIONS.md
+            publish/VERIFY.md
+            publish/LICENSE
+            publish/NOTICE
+            publish/DEPENDENCIES.tsv
+            publish/THIRD_PARTY_NOTICES.md
